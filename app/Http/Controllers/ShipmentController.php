@@ -2,30 +2,26 @@
 
 namespace App\Http\Controllers;
 
-use App\Services\FirestoreRestClient;
-use DateTimeImmutable;
+use App\Models\Shipment;
+use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class ShipmentController extends Controller
 {
-    public function index(Request $request, FirestoreRestClient $firestore): JsonResponse
+    public function index(Request $request): JsonResponse
     {
-        $profile = $request->attributes->get('firebase_profile');
-        $shipments = $profile['role'] === 'customer'
-            ? $firestore->queryDocuments('shipments', 'customerUid', $request->attributes->get('firebase_uid'))
-            : $firestore->queryDocuments('shipments');
+        $query = Shipment::with('customer:id,name,email')->latest();
+        if ($request->user()->role === 'customer') {
+            $query->where('customer_id', $request->user()->id);
+        }
 
-        $shipments = array_map(fn (array $row) => $this->presentShipment($row), $shipments);
-        usort($shipments, fn (array $left, array $right) => strcmp(
-            (string) ($right['created_at'] ?? ''),
-            (string) ($left['created_at'] ?? '')
-        ));
-
-        return response()->json(['shipments' => $shipments]);
+        return response()->json([
+            'shipments' => $query->get()->map(fn (Shipment $shipment) => $this->presentShipment($shipment)),
+        ]);
     }
 
-    public function store(Request $request, FirestoreRestClient $firestore): JsonResponse
+    public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
             'customer_email' => ['required', 'email', 'max:254'],
@@ -33,57 +29,43 @@ class ShipmentController extends Controller
             'status' => ['required', 'string', 'max:50'],
         ]);
         $customerEmail = mb_strtolower(trim($validated['customer_email']));
-        $customer = $firestore->findByField('users', 'email', $customerEmail);
+        $customer = User::where('email', $customerEmail)->where('role', 'customer')->first();
 
         if ($customer === null) {
             return response()->json(['message' => "Akun customer dengan email {$customerEmail} belum terdaftar."], 422);
         }
 
-        if (($customer['role'] ?? null) !== 'customer') {
-            return response()->json([
-                'message' => "Akun {$customerEmail} bukan Customer. Gunakan email akun dengan peran Customer.",
-            ], 422);
-        }
-
-        $shipment = $request->all();
-        $shipment['customer_email'] = $customerEmail;
-        $document = $firestore->createDocument('shipments', [
-            'customerUid' => $customer['id'],
-            'customerEmail' => $customerEmail,
-            'shipmentNumber' => $validated['shipment_number'],
+        $data = $request->all();
+        $data['customer_email'] = $customerEmail;
+        $shipment = Shipment::create([
+            'customer_id' => $customer->id,
+            'shipment_number' => $validated['shipment_number'],
             'status' => $validated['status'],
-            'createdAt' => new DateTimeImmutable(),
-            'updatedAt' => new DateTimeImmutable(),
-            'appData' => $shipment,
+            'data' => $data,
         ]);
 
-        return response()->json(['shipment' => $this->presentShipment($document)], 201);
+        return response()->json(['shipment' => $this->presentShipment($shipment->load('customer:id,name,email'))], 201);
     }
 
-    public function update(Request $request, string $id, FirestoreRestClient $firestore): JsonResponse
+    public function update(Request $request, string $id): JsonResponse
     {
         $validated = $request->validate(['shipment' => ['required', 'array']]);
-        $existing = $firestore->getDocument('shipments', $id);
+        $shipment = Shipment::find($id);
 
-        if ($existing === null) {
+        if ($shipment === null) {
             return response()->json(['message' => 'Shipment was not found.'], 404);
         }
 
-        $shipment = $validated['shipment'];
-        $firestore->patchDocument('shipments', $id, [
-            'status' => $shipment['status'] ?? $existing['status'] ?? '',
-            'estimatedArrival' => $shipment['estimated_arrival'] ?? null,
-            'isDelayed' => (bool) ($shipment['is_delayed'] ?? false),
-            'delayHours' => (int) ($shipment['delay_hours'] ?? 0),
-            'delaySeverity' => $shipment['delay_severity'] ?? 'NONE',
-            'appData' => $shipment,
-            'updatedAt' => new DateTimeImmutable(),
+        $data = array_replace($shipment->data ?? [], $validated['shipment']);
+        $shipment->update([
+            'status' => $data['status'] ?? $shipment->status,
+            'data' => $data,
         ]);
 
         return response()->json(['status' => 'ok']);
     }
 
-    public function updatePayment(Request $request, string $id, FirestoreRestClient $firestore): JsonResponse
+    public function updatePayment(Request $request, string $id): JsonResponse
     {
         $validated = $request->validate([
             'financials.paymentStatus' => ['required', 'in:PAID'],
@@ -91,41 +73,36 @@ class ShipmentController extends Controller
             'financials.paymentMethod' => ['nullable', 'string', 'max:50'],
             'financials.invoiceNumber' => ['nullable', 'string', 'max:120'],
         ]);
-        $existing = $firestore->getDocument('shipments', $id);
+        $shipment = Shipment::find($id);
 
-        if ($existing === null) {
+        if ($shipment === null) {
             return response()->json(['message' => 'Shipment was not found.'], 404);
         }
 
-        $profile = $request->attributes->get('firebase_profile', []);
-        $role = $profile['role'] ?? null;
-
-        if ($role === 'customer' && ($existing['customerUid'] ?? null) !== $request->attributes->get('firebase_uid')) {
+        if ($request->user()->role === 'customer' && $shipment->customer_id !== $request->user()->id) {
             return response()->json(['message' => 'Customers can only settle their own shipments.'], 403);
         }
 
-        $appData = $existing['appData'] ?? [];
-        $appData['financials'] = array_merge(
-            $appData['financials'] ?? [],
+        $data = $shipment->data ?? [];
+        $data['financials'] = array_merge(
+            $data['financials'] ?? [],
             array_filter($validated['financials'], fn ($value) => $value !== null)
         );
-        $firestore->patchDocument('shipments', $id, [
-            'appData' => $appData,
-            'updatedAt' => new DateTimeImmutable(),
-        ]);
+        $shipment->update(['data' => $data]);
 
         return response()->json(['status' => 'ok']);
     }
 
-    private function presentShipment(array $row): array
+    private function presentShipment(Shipment $shipment): array
     {
         return [
-            ...($row['appData'] ?? []),
-            'id' => $row['id'],
-            'dbId' => $row['id'],
-            'customer_id' => $row['customerUid'] ?? null,
-            'shipment_number' => $row['shipmentNumber'] ?? $row['appData']['shipment_number'] ?? null,
-            'status' => $row['status'] ?? $row['appData']['status'] ?? null,
+            ...($shipment->data ?? []),
+            'id' => $shipment->id,
+            'dbId' => $shipment->id,
+            'customer_id' => $shipment->customer_id,
+            'customer_email' => $shipment->customer?->email,
+            'shipment_number' => $shipment->shipment_number,
+            'status' => $shipment->status,
         ];
     }
 }

@@ -1,60 +1,57 @@
-# CargoTrace Laravel Backend & Demo UI
+# CargoTrace Laravel API and demo UI
 
-This is a separate Laravel 12 backend with a role-based business-flow demo UI. It is not the React/Firebase frontend project.
+This repository contains the Laravel 12 backend and its bundled CargoTrace demo dashboard. The live API now uses Laravel accounts and a MySQL database. The separate React application published on GitHub Pages is not part of this repository and must be updated to use the Laravel API before it can use this authentication system.
 
-## Separate hosting
+## Database and authentication
 
-- Frontend: `https://zaleee07.github.io/project-uas/` (existing GitHub Pages deployment; unchanged).
-- Laravel demo UI and backend API: deployed from this repository on Railway at <https://cargotrace-uas-laravel-production.up.railway.app>.
-- Database and identity: Firebase Authentication and Cloud Firestore remain in use.
+- MySQL stores users, roles, shipments, and Sanctum personal access tokens.
+- Users can self-register as customers. Public registration cannot assign operator or admin privileges.
+- Promote trusted staff from the server with `php artisan users:set-role user@example.com operator` or `php artisan users:set-role user@example.com admin`.
+- Bearer tokens expire after seven days by default (`SANCTUM_TOKEN_EXPIRATION=10080`) and are revoked by `POST /api/logout`.
+- The shipment data payload is stored as JSON while customer ownership, shipment number, and status are indexed relational columns.
+- This setup starts with an empty database. It does not import the previous Firestore data.
 
-## Laravel business-flow demo
+The bundled Laravel dashboard supports both live MySQL-backed accounts and a clearly labelled local demo. The GitHub Pages frontend remains unchanged and is not compatible with the new Laravel login until its source project is updated.
 
-The Railway root page provides a different presentation of the CargoTrace workflow with Customer, Logistics Operator, and Administrator workspaces. It demonstrates shipment lifecycle transitions, tracking events, exception handling, freight settlement, and an admin audit view.
+## Local development
 
-The UI supports two clearly separated modes:
+1. Use PHP 8.2+ with `pdo_mysql` enabled and Composer.
+2. Run `composer install` and copy `.env.example` to `.env`.
+3. Configure MySQL connection values in `.env` (`DB_CONNECTION=mysql`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD`). SQLite remains available for local experimentation.
+4. Generate the application key with `php artisan key:generate`.
+5. Create the empty MySQL database, then run `php artisan migrate`.
+6. Start the server with `php artisan serve --host=127.0.0.1 --port=8000`.
+7. Check `http://127.0.0.1:8000/api/health`; a healthy response includes `"database":"connected"`.
 
-- **Live workspace:** sign in with a Firebase Email/Password account. Shipments load from Firestore through the authenticated Laravel API; staff can create shipments, update milestones, and manage exceptions. Customer accounts only see their own shipments.
-- **Local demo:** choose a labelled demo role to use sample records saved in this browser's `localStorage`. Demo changes never reach Firestore.
-
-The billing action records a simulated `PAID` status only; it does not process or transfer money. The server does not currently expose an audit feed, so the live workspace explicitly shows that limitation rather than presenting local actions as server audit history.
-
-Railway builds the Docker image from `Dockerfile` on the `main` branch. Configure these service variables in Railway:
-
-- `APP_KEY`: generate locally with `php artisan key:generate --show`, then add the value directly in Railway. Do not commit or share it.
-- `FIREBASE_PROJECT_ID`: `cargotrace-684aa`.
-- `FIREBASE_WEB_API_KEY`: Firebase project's public Web API key. It is used by the sign-in form and is not a service-account credential.
-- `FIREBASE_SERVICE_ACCOUNT_JSON_BASE64`: base64-encoded Firebase service-account JSON. The container writes it to a private temporary file at startup and sets `FIREBASE_CREDENTIALS` to that file. Never put the JSON key in Git or Docker images.
-
-Enable Email/Password in Firebase Authentication and create user profiles in the `users/{uid}` collection with a `customer`, `operator`, or `admin` role. New customer accounts can be registered through the existing CargoTrace portal linked from the sign-in page. Staff roles must only be granted by an administrator. Add all private credentials directly in Railway Variables; never send them in chat or commit them.
-
-In PowerShell, encode the local service-account file with:
-
-```powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("storage\app\firebase-service-account.json"))
-```
-
-Copy the result directly into the Railway variable; do not paste it into chat or commit it. The API health endpoint is <https://cargotrace-uas-laravel-production.up.railway.app/api/health>. The existing frontend continues to use Firebase directly until you intentionally configure and redeploy it to call this API.
-
-## Run locally
-
-1. Use PHP 8.2+ and Composer. Enable PHP's `sodium` extension in `php.ini`.
-2. From this folder, run `composer install`.
-3. Configure the local Firebase service-account path in `.env` and save the private JSON file under `storage/app/`.
-4. Start Laravel with `php artisan serve --host=127.0.0.1 --port=8000`.
-5. Check <http://127.0.0.1:8000/api/health>.
-
-## API routes
-
-- `GET /api/health`
-- `GET /api/me` (authenticated Firebase profile)
-- `GET /api/shipments`
-- `POST /api/shipments` (Operator/Admin)
-- `PATCH /api/shipments/{id}` (Operator/Admin)
-- `PATCH /api/shipments/{id}/payment` (authenticated; customers are restricted to their own shipments)
-
-## Tests
+Tests use an isolated in-memory SQLite database:
 
 ```powershell
 php artisan test
 ```
+
+## Hosting
+
+The Docker image installs the MySQL PDO driver. Choose a hosting provider that supports Docker/PHP 8.2+ and configure a reachable MySQL 8 database. Set these values in the provider's protected environment-variable settings, not in Git or chat:
+
+- `APP_ENV=production`, `APP_DEBUG=false`, `APP_KEY` (generate with `php artisan key:generate --show`), and `APP_URL`.
+- `DB_CONNECTION=mysql`, `DB_HOST`, `DB_PORT=3306`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD`.
+- `CORS_ALLOWED_ORIGINS` set to the exact browser frontend origin(s), comma-separated.
+- `SANCTUM_TOKEN_EXPIRATION=10080` (optional; values are minutes).
+
+The container entrypoint runs `php artisan migrate --force` before serving traffic, so configure all database variables before the first deployment. Configure the health check to `GET /api/health`. Do not rely on the container's local filesystem for persistent database storage. The included `render.yaml` expects an externally hosted MySQL instance and requires its `DB_*` values to be configured before startup.
+
+No hosting provider or account is connected in this workspace, so deployment has not been performed.
+
+## API
+
+- `GET /api/health` — application and database readiness.
+- `POST /api/register` — create a customer account (`name`, optional `company_name`, `email`, `password`, `password_confirmation`).
+- `POST /api/login` — return a Sanctum bearer token.
+- `POST /api/logout` — revoke the current token.
+- `GET /api/me` — authenticated account and role.
+- `GET /api/shipments` — authenticated; customers see only their own shipments.
+- `POST /api/shipments` — operator/admin only; `customer_email` must belong to a registered customer.
+- `PATCH /api/shipments/{id}` — operator/admin only.
+- `PATCH /api/shipments/{id}/payment` — authenticated; customers may update only their own shipment. This records a simulated settlement status and does not process a payment.
+
+Send the token as `Authorization: Bearer <token>`. Public registration always creates a customer; assign staff roles only through the server-side Artisan command.

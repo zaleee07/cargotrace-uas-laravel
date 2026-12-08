@@ -11,9 +11,7 @@ class RequireStaffRole
 {
     public function handle(Request $request, Closure $next): Response
     {
-        $profile = $request->attributes->get('firebase_profile', []);
-
-        if (! in_array($profile['role'] ?? null, ['operator', 'admin'], true)) {
+        if (! in_array($request->user()?->role, ['operator', 'admin'], true)) {
             return new JsonResponse(['message' => 'Only operators and admins can perform this action.'], 403);
         }
 

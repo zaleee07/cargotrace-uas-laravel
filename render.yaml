@@ -16,14 +16,24 @@ services:
         value: "false"
       - key: APP_KEY
         generateValue: true
-      - key: FIREBASE_PROJECT
-        value: app
-      - key: FIREBASE_PROJECT_ID
-        value: cargotrace-684aa
-      - key: FIREBASE_CREDENTIALS
-        value: /etc/secrets/firebase-service-account.json
+      - key: APP_URL
+        sync: false
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "3306"
+      - key: DB_DATABASE
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
       - key: CORS_ALLOWED_ORIGINS
         value: https://zaleee07.github.io
+      - key: SANCTUM_TOKEN_EXPIRATION
+        value: "10080"
       - key: CACHE_STORE
         value: file
       - key: SESSION_DRIVER

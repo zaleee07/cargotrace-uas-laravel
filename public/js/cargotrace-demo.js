@@ -134,11 +134,11 @@
     };
 
     const app = document.getElementById('app');
-    const firebaseApiKey = app.dataset.firebaseApiKey || '';
     let activeRole = null;
     let activeUser = null;
     let dataMode = 'demo';
-    let idToken = null;
+    let apiToken = null;
+    let registrationMode = false;
     let activeView = 'overview';
     let selectedShipmentId = 'CT-2026-041';
     let searchQuery = '';
@@ -256,7 +256,7 @@
 
     async function apiRequest(path, options = {}) {
         const headers = { Accept: 'application/json' };
-        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+        if (apiToken) headers.Authorization = `Bearer ${apiToken}`;
         if (options.body) headers['Content-Type'] = 'application/json';
         const response = await fetch(path, { ...options, headers: { ...headers, ...(options.headers || {}) } });
         let payload;
@@ -291,47 +291,46 @@
         });
     }
 
-    function firebaseAuthError(message) {
-        const errors = {
-            EMAIL_NOT_FOUND: 'Email belum terdaftar.',
-            INVALID_PASSWORD: 'Password tidak sesuai.',
-            INVALID_LOGIN_CREDENTIALS: 'Email atau password tidak sesuai.',
-            USER_DISABLED: 'Akun ini dinonaktifkan.',
-            OPERATION_NOT_ALLOWED: 'Firebase Email/Password sign-in belum diaktifkan.',
-            TOO_MANY_ATTEMPTS_TRY_LATER: 'Terlalu banyak percobaan. Coba lagi beberapa saat.',
-        };
-        return errors[message] || 'Firebase sign-in gagal. Periksa konfigurasi dan akun Anda.';
-    }
-
-    async function signInToFirebase(email, password) {
-        if (!firebaseApiKey) throw new Error('FIREBASE_WEB_API_KEY belum dikonfigurasi di Railway.');
-        const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(firebaseApiKey)}`, {
+    async function startLaravelSession(endpoint, credentials) {
+        const result = await apiRequest(endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ email, password, returnSecureToken: true }),
+            body: JSON.stringify(credentials),
         });
-        const result = await response.json();
-        if (!response.ok) throw new Error(firebaseAuthError(result.error?.message));
-        idToken = result.idToken;
-
-        const profileResponse = await apiRequest('/api/me');
-        const profile = profileResponse.profile;
+        const profile = result.user;
         if (!profile || !ROLES[profile.role]) {
-            idToken = null;
             throw new Error('Akun belum memiliki role CargoTrace yang valid. Hubungi administrator.');
         }
 
+        apiToken = result.token;
         activeRole = profile.role;
         activeUser = {
-            name: profile.name || profile.email || ROLES[activeRole].name,
-            email: profile.email || email,
+            name: profile.name || profile.email,
+            email: profile.email,
             initials: (profile.name || profile.email || 'CT').split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase(),
         };
         dataMode = 'live';
-        await loadLiveShipments();
+        try {
+            await loadLiveShipments();
+        } catch (error) {
+            try {
+                await apiRequest('/api/logout', { method: 'POST' });
+            } catch (revokeError) {
+                console.error('Unable to revoke a token after loading the account failed.', revokeError);
+            }
+            apiToken = null;
+            throw error;
+        }
         selectedShipmentId = visibleShipments()[0]?.id || '';
         activeView = 'overview';
         render();
+    }
+
+    async function signInToLaravel(email, password) {
+        await startLaravelSession('/api/login', { email, password });
+    }
+
+    async function registerWithLaravel(credentials) {
+        await startLaravelSession('/api/register', credentials);
     }
 
     function visibleShipments() {
@@ -371,21 +370,29 @@
 
     function demoBanner() {
         return dataMode === 'live'
-            ? '<div class="demo-banner"><strong>Live Firestore data.</strong> Shipment reads and updates are handled by the authenticated Laravel API.</div>'
-            : '<div class="demo-banner"><strong>Interactive demo mode.</strong> Sample shipments and actions are stored only in this browser; no real cargo, payment, or Firebase account is changed.</div>';
+            ? '<div class="demo-banner"><strong>Live MySQL data.</strong> Shipment reads and updates are handled by the authenticated Laravel API.</div>'
+            : '<div class="demo-banner"><strong>Interactive demo mode.</strong> Sample shipments and actions are stored only in this browser; no real cargo or payment is changed.</div>';
     }
 
     function roleSelectPage() {
-        const firebaseForm = firebaseApiKey
+        const authForm = registrationMode
             ? `
-                <form class="live-login-form" data-form="firebase-login">
-                    <label class="form-label">Firebase email<input class="text-field" name="email" type="email" autocomplete="username" required placeholder="you@company.com"></label>
-                    <label class="form-label">Password<input class="text-field" name="password" type="password" autocomplete="current-password" required placeholder="Your Firebase password"></label>
-                    <button class="button primary live-login-button" type="submit">Sign in to live workspace</button>
-                    <a class="register-link" href="https://zaleee07.github.io/project-uas/" target="_blank" rel="noopener noreferrer">Need an account? Register in the existing CargoTrace portal</a>
+                <form class="live-login-form" data-form="laravel-register">
+                    <label class="form-label">Name<input class="text-field" name="name" autocomplete="name" required maxlength="255"></label>
+                    <label class="form-label">Company (optional)<input class="text-field" name="company_name" autocomplete="organization" maxlength="255"></label>
+                    <label class="form-label">Email<input class="text-field" name="email" type="email" autocomplete="email" required maxlength="254" placeholder="you@company.com"></label>
+                    <label class="form-label">Password<input class="text-field" name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+                    <label class="form-label">Confirm password<input class="text-field" name="password_confirmation" type="password" autocomplete="new-password" minlength="8" required></label>
+                    <button class="button primary live-login-button" type="submit">Create customer account</button>
+                    <button class="register-link" type="button" data-action="toggle-auth-mode">Already registered? Sign in</button>
                 </form>`
             : `
-                <div class="demo-disclaimer"><strong>Live database sign-in is not configured yet.</strong> Set FIREBASE_WEB_API_KEY in Railway Variables. The server also needs its Firebase service-account variable to access Firestore.</div>`;
+                <form class="live-login-form" data-form="laravel-login">
+                    <label class="form-label">Email<input class="text-field" name="email" type="email" autocomplete="username" required placeholder="you@company.com"></label>
+                    <label class="form-label">Password<input class="text-field" name="password" type="password" autocomplete="current-password" required></label>
+                    <button class="button primary live-login-button" type="submit">Sign in to live workspace</button>
+                    <button class="register-link" type="button" data-action="toggle-auth-mode">New customer? Create an account</button>
+                </form>`;
 
         return `
             <main class="login-page">
@@ -405,8 +412,8 @@
                     <div class="login-content">
                         <div class="login-label">CargoTrace workspace</div>
                         <h2>Sign in to operations</h2>
-                        <p>Use your Firebase account for live Firestore records, or open a clearly labelled local demo.</p>
-                        ${firebaseForm}
+                        <p>Sign in or create a customer account for live MySQL records, or open a clearly labelled local demo.</p>
+                        ${authForm}
                         <div class="login-divider"><span>or explore the demo</span></div>
                         <div class="role-options">
                             <button class="role-option" type="button" data-action="choose-role" data-role="customer">
@@ -425,7 +432,7 @@
                                 <span class="role-arrow" aria-hidden="true">›</span>
                             </button>
                         </div>
-                        <div class="demo-disclaimer"><strong>Demo only:</strong> choosing a demo role does not sign in to Firebase. Sample data is saved locally in this browser.</div>
+                        <div class="demo-disclaimer"><strong>Demo only:</strong> choosing a demo role does not sign in to Laravel. Sample data is saved locally in this browser.</div>
                     </div>
                 </section>
             </main>`;
@@ -452,7 +459,7 @@
                     <div class="workspace-label">Business workflow</div>
                     <nav class="nav-list" aria-label="Main navigation">${nav}</nav>
                     <div class="sidebar-spacer"></div>
-                    <div class="demo-state"><strong>${dataMode === 'live' ? 'Firestore connected' : 'Interactive demo'}</strong>${dataMode === 'live' ? 'Live records are scoped to your Firebase account.' : 'Example data is stored in this browser only.'}</div>
+                    <div class="demo-state"><strong>${dataMode === 'live' ? 'MySQL connected' : 'Interactive demo'}</strong>${dataMode === 'live' ? 'Live records are scoped to your Laravel account.' : 'Example data is stored in this browser only.'}</div>
                     ${dataMode === 'demo' ? '<button class="sidebar-action" type="button" data-action="reset-demo">↻ Reset demo data</button>' : ''}
                     <button class="sidebar-action" style="margin-top:7px" type="button" data-action="logout">${dataMode === 'live' ? '⇥ Sign out' : '⇥ Switch demo role'}</button>
                 </aside>
@@ -629,7 +636,7 @@
             return `
                 <div class="modal-backdrop" data-action="close-modal">
                     <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-                        <header class="modal-head"><div><h2 id="modal-title">Create new consignment</h2><p>${dataMode === 'live' ? 'Save a shipment to Firestore. It starts at CREATED.' : 'Add a shipment to the local demo directory. It starts at CREATED.'}</p></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Close">×</button></header>
+                        <header class="modal-head"><div><h2 id="modal-title">Create new consignment</h2><p>${dataMode === 'live' ? 'Save a shipment to MySQL. It starts at CREATED.' : 'Add a shipment to the local demo directory. It starts at CREATED.'}</p></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Close">×</button></header>
                         <form class="modal-form" data-form="shipment">
                             <div class="form-grid">
                                 <label class="form-label wide">Customer name<input class="text-field" name="customer" required maxlength="100" placeholder="Company name"></label>
@@ -757,9 +764,14 @@
         if (action === 'choose-role') {
             dataMode = 'demo';
             activeUser = null;
-            idToken = null;
+            apiToken = null;
             activeRole = button.dataset.role;
             activeView = 'overview';
+            render();
+            return;
+        }
+        if (action === 'toggle-auth-mode') {
+            registrationMode = !registrationMode;
             render();
             return;
         }
@@ -770,7 +782,15 @@
             return;
         }
         if (action === 'logout') {
-            idToken = null;
+            if (dataMode === 'live' && apiToken) {
+                try {
+                    await apiRequest('/api/logout', { method: 'POST' });
+                } catch (error) {
+                    console.error('Unable to revoke the Laravel access token.', error);
+                    showToast('Signed out locally, but the server could not revoke the token.', true);
+                }
+            }
+            apiToken = null;
             activeUser = null;
             activeRole = null;
             dataMode = 'demo';
@@ -864,7 +884,7 @@
                 persistState();
             }
             addAudit('Freight payment simulated', shipment.shipment_number);
-            showToast(dataMode === 'live' ? 'Settlement status updated in Firestore. No money was charged.' : 'Demo payment recorded. No real money was charged.');
+            showToast(dataMode === 'live' ? 'Settlement status updated in MySQL. No money was charged.' : 'Demo payment recorded. No real money was charged.');
             render();
         }
     });
@@ -875,17 +895,29 @@
         event.preventDefault();
         const formData = new FormData(form);
 
-        if (form.dataset.form === 'firebase-login') {
+        if (form.dataset.form === 'laravel-login' || form.dataset.form === 'laravel-register') {
             const submitButton = form.querySelector('button[type="submit"]');
             submitButton.disabled = true;
             try {
-                await signInToFirebase(String(formData.get('email') || '').trim(), String(formData.get('password') || ''));
+                const email = String(formData.get('email') || '').trim();
+                const password = String(formData.get('password') || '');
+                if (form.dataset.form === 'laravel-register') {
+                    await registerWithLaravel({
+                        name: String(formData.get('name') || '').trim(),
+                        company_name: String(formData.get('company_name') || '').trim(),
+                        email,
+                        password,
+                        password_confirmation: String(formData.get('password_confirmation') || ''),
+                    });
+                } else {
+                    await signInToLaravel(email, password);
+                }
             } catch (error) {
-                idToken = null;
+                apiToken = null;
                 activeUser = null;
                 activeRole = null;
                 dataMode = 'demo';
-                console.error('Firebase sign-in failed.', error);
+                console.error('Laravel sign-in failed.', error);
                 showToast(error.message, true);
                 render();
             } finally {
@@ -967,7 +999,7 @@
             modal = null;
             activeView = 'shipments';
             if (dataMode === 'demo') persistState();
-            showToast(dataMode === 'live' ? `${shipment.shipment_number} saved to Firestore.` : `${id} created in the local demo.`);
+            showToast(dataMode === 'live' ? `${shipment.shipment_number} saved to MySQL.` : `${id} created in the local demo.`);
             render();
             return;
         }

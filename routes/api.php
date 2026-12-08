@@ -1,28 +1,23 @@
 <?php
 
+use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ShipmentController;
-use App\Http\Middleware\FirebaseAuthenticate;
 use App\Http\Middleware\RequireStaffRole;
-use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 
-Route::get('/health', fn () => response()->json(['status' => 'ok']));
+Route::get('/health', function () {
+    DB::select('SELECT 1');
 
-Route::middleware(FirebaseAuthenticate::class)->group(function () {
-    Route::get('/me', function (Request $request) {
-        $profile = $request->attributes->get('firebase_profile', []);
+    return response()->json(['status' => 'ok', 'database' => 'connected']);
+});
 
-        return response()->json([
-            'profile' => [
-                'uid' => $request->attributes->get('firebase_uid'),
-                'name' => $profile['name'] ?? '',
-                'email' => $profile['email'] ?? '',
-                'companyName' => $profile['companyName'] ?? '',
-                'role' => $profile['role'],
-            ],
-        ]);
-    });
+Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:5,1');
+Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:5,1');
 
+Route::middleware('auth:sanctum')->group(function () {
+    Route::get('/me', [AuthController::class, 'me']);
+    Route::post('/logout', [AuthController::class, 'logout']);
     Route::get('/shipments', [ShipmentController::class, 'index']);
     Route::patch('/shipments/{id}/payment', [ShipmentController::class, 'updatePayment']);
 
