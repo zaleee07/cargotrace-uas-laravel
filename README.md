@@ -5,14 +5,22 @@ This is a separate Laravel 12 backend. It is not inside the React/Firebase proje
 ## Separate hosting
 
 - Frontend: `https://zaleee07.github.io/project-uas/` (existing GitHub Pages deployment; unchanged).
-- Backend API: deployed separately as a Render Web Service from this folder. Render will show the final service URL after deployment; the configured service name is `cargotrace-laravel-api`.
+- Backend API: deployed from this repository on Railway at <https://cargotrace-uas-laravel-production.up.railway.app>.
 - Database and identity: Firebase Authentication and Cloud Firestore remain in use.
 
-The Laravel folder is currently outside the existing GitHub repository. To deploy it, create a **new GitHub repository** for the contents of this folder, push the Laravel project there, then in Render choose **New → Blueprint** and connect that new repository. Render will read `render.yaml` and build the API with `Dockerfile`. This keeps Laravel deploys and code changes separate from the current GitHub Pages app.
+Railway builds the Docker image from `Dockerfile` on the `main` branch. Configure these service variables in Railway:
 
-On the Render service's **Environment → Secret Files**, upload the Firebase service-account JSON with the filename `firebase-service-account.json`. The Blueprint points Laravel to `/etc/secrets/firebase-service-account.json`. Never put the JSON key in Git or Docker images.
+- `APP_KEY`: generate locally with `php artisan key:generate --show`, then add the value directly in Railway. Do not commit or share it.
+- `FIREBASE_PROJECT_ID`: `cargotrace-684aa`.
+- `FIREBASE_SERVICE_ACCOUNT_JSON_BASE64`: base64-encoded Firebase service-account JSON. The container writes it to a private temporary file at startup and sets `FIREBASE_CREDENTIALS` to that file. Never put the JSON key in Git or Docker images.
 
-After deployment, verify `https://<your-render-service>.onrender.com/api/health`. The API has its own URL; the existing frontend continues to use Firebase directly until you intentionally configure and redeploy it to call this API.
+In PowerShell, encode the local service-account file with:
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("storage\app\firebase-service-account.json"))
+```
+
+Copy the result directly into the Railway variable; do not paste it into chat or commit it. The API health endpoint is <https://cargotrace-uas-laravel-production.up.railway.app/api/health>. The existing frontend continues to use Firebase directly until you intentionally configure and redeploy it to call this API.
 
 ## Run locally
 
