@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+.phpunit.cache
+.phpunit.result.cache
+auth.json
+database/database.sqlite
+node_modules
+public/build
+storage/app/firebase-service-account.json
+tests
+vendor

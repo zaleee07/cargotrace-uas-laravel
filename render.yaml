@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: cargotrace-laravel-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_NAME
+        value: CargoTrace Laravel API
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: APP_KEY
+        generateValue: true
+      - key: FIREBASE_PROJECT
+        value: app
+      - key: FIREBASE_PROJECT_ID
+        value: cargotrace-684aa
+      - key: FIREBASE_CREDENTIALS
+        value: /etc/secrets/firebase-service-account.json
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://zaleee07.github.io
+      - key: CACHE_STORE
+        value: file
+      - key: SESSION_DRIVER
+        value: file
+      - key: QUEUE_CONNECTION
+        value: sync
