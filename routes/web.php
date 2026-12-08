@@ -8,10 +8,7 @@ use Illuminate\Session\Middleware\StartSession;
 use Illuminate\View\Middleware\ShareErrorsFromSession;
 
 Route::get('/', function () {
-    return response()->json([
-        'status' => 'ok',
-        'health' => '/api/health',
-    ]);
+    return view('dashboard');
 })->withoutMiddleware([
     AddQueuedCookiesToResponse::class,
     EncryptCookies::class,

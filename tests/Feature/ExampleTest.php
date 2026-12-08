@@ -7,13 +7,14 @@ use Tests\TestCase;
 
 class ExampleTest extends TestCase
 {
-    public function test_root_status_endpoint_works_without_an_app_key(): void
+    public function test_dashboard_loads_without_an_app_key(): void
     {
         $this->app['config']->set('app.key', '');
 
-        $this->getJson('/')
+        $this->get('/')
             ->assertOk()
-            ->assertJsonPath('status', 'ok')
-            ->assertJsonPath('health', '/api/health');
+            ->assertSee('CargoTrace')
+            ->assertSee('API Connection')
+            ->assertSee('/api/health');
     }
 }
