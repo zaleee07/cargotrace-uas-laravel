@@ -14,7 +14,8 @@ class ExampleTest extends TestCase
         $this->get('/')
             ->assertOk()
             ->assertSee('CargoTrace')
-            ->assertSee('API Connection')
-            ->assertSee('/api/health');
+            ->assertSee('Shipment Operations')
+            ->assertSee('cargotrace-demo.js')
+            ->assertSee('cargotrace-demo.css');
     }
 }

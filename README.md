@@ -1,12 +1,18 @@
-# CargoTrace Laravel API
+# CargoTrace Laravel Backend & Demo UI
 
-This is a separate Laravel 12 backend. It is not inside the React/Firebase project.
+This is a separate Laravel 12 backend with a role-based business-flow demo UI. It is not the React/Firebase frontend project.
 
 ## Separate hosting
 
 - Frontend: `https://zaleee07.github.io/project-uas/` (existing GitHub Pages deployment; unchanged).
-- Backend API: deployed from this repository on Railway at <https://cargotrace-uas-laravel-production.up.railway.app>.
+- Laravel demo UI and backend API: deployed from this repository on Railway at <https://cargotrace-uas-laravel-production.up.railway.app>.
 - Database and identity: Firebase Authentication and Cloud Firestore remain in use.
+
+## Laravel business-flow demo
+
+The Railway root page provides a different presentation of the CargoTrace workflow with Customer, Logistics Operator, and Administrator workspaces. It demonstrates shipment lifecycle transitions, tracking events, exception handling, freight settlement, and an admin audit view.
+
+This UI currently runs in clearly labelled local demo mode. Sample records and demo actions are saved in the current browser's `localStorage`; they are not sent to Firestore, do not process real payments, and do not authenticate a real Firebase user. The Laravel API health check is live, while authenticated shipment API routes remain separate and require Firebase credentials and a bearer token.
 
 Railway builds the Docker image from `Dockerfile` on the `main` branch. Configure these service variables in Railway:
 
