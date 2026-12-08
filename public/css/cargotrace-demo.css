@@ -55,7 +55,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
     border-radius: 14px;
     background: rgba(255,255,255,.12);
     color: #fff;
-    font-family: Manrope, sans-serif;
+    font-family: "Segoe UI", Arial, sans-serif;
     font-size: 19px;
     font-weight: 800;
 }
@@ -94,6 +94,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .role-option small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; line-height: 1.45; }
 .role-arrow { margin-left: auto; color: #91a1ac; font-size: 20px; }
 .demo-disclaimer { margin-top: 20px; padding: 13px 15px; border: 1px solid #f0dfb8; border-radius: 10px; background: #fffaf0; color: #806333; font-size: 11px; line-height: 1.6; }
+.live-login-form { display: grid; gap: 12px; }
+.live-login-button { width: 100%; justify-content: center; }
+.register-link { color: var(--teal); font-size: 11px; text-align: center; text-decoration: none; }
+.register-link:hover { text-decoration: underline; }
+.login-divider { display: flex; align-items: center; gap: 12px; margin: 20px 0 13px; color: var(--muted); font-size: 10px; }
+.login-divider::before, .login-divider::after { height: 1px; flex: 1; background: var(--line); content: ""; }
+.login-content .role-options { gap: 8px; }
+.login-content .role-option { padding: 12px; }
+.login-content .role-icon { width: 36px; height: 36px; }
+.login-content .demo-disclaimer { margin-top: 13px; }
 
 .app-layout { display: grid; min-height: 100vh; grid-template-columns: 248px minmax(0, 1fr); }
 .sidebar { display: flex; flex-direction: column; padding: 24px 16px 18px; background: var(--navy-deep); color: #d7e5ea; }
@@ -173,6 +183,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .button:hover { border-color: #a9c8c8; color: var(--navy); }
 .button.primary { border-color: var(--teal); background: var(--teal); color: #fff; }
 .button.primary:hover { border-color: #0a756d; background: #0a756d; }
+.button:disabled { cursor: wait; opacity: .65; }
 .button.danger { border-color: #edccca; color: var(--danger); }
 .button.small { min-height: 29px; padding: 5px 8px; font-size: 9px; }
 

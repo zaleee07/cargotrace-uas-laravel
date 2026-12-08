@@ -85,15 +85,30 @@ class ShipmentController extends Controller
 
     public function updatePayment(Request $request, string $id, FirestoreRestClient $firestore): JsonResponse
     {
-        $validated = $request->validate(['financials' => ['required', 'array']]);
+        $validated = $request->validate([
+            'financials.paymentStatus' => ['required', 'in:PAID'],
+            'financials.paidAt' => ['nullable', 'date'],
+            'financials.paymentMethod' => ['nullable', 'string', 'max:50'],
+            'financials.invoiceNumber' => ['nullable', 'string', 'max:120'],
+        ]);
         $existing = $firestore->getDocument('shipments', $id);
 
         if ($existing === null) {
             return response()->json(['message' => 'Shipment was not found.'], 404);
         }
 
+        $profile = $request->attributes->get('firebase_profile', []);
+        $role = $profile['role'] ?? null;
+
+        if ($role === 'customer' && ($existing['customerUid'] ?? null) !== $request->attributes->get('firebase_uid')) {
+            return response()->json(['message' => 'Customers can only settle their own shipments.'], 403);
+        }
+
         $appData = $existing['appData'] ?? [];
-        $appData['financials'] = $validated['financials'];
+        $appData['financials'] = array_merge(
+            $appData['financials'] ?? [],
+            array_filter($validated['financials'], fn ($value) => $value !== null)
+        );
         $firestore->patchDocument('shipments', $id, [
             'appData' => $appData,
             'updatedAt' => new DateTimeImmutable(),

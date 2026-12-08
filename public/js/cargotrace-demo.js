@@ -134,7 +134,11 @@
     };
 
     const app = document.getElementById('app');
+    const firebaseApiKey = app.dataset.firebaseApiKey || '';
     let activeRole = null;
+    let activeUser = null;
+    let dataMode = 'demo';
+    let idToken = null;
     let activeView = 'overview';
     let selectedShipmentId = 'CT-2026-041';
     let searchQuery = '';
@@ -182,8 +186,156 @@
         })[character]);
     }
 
+    function routeName(value) {
+        if (typeof value === 'string') return value;
+        if (value && typeof value === 'object') {
+            return [value.name || value.portName || value.port || value.code, value.city, value.country]
+                .filter(Boolean)
+                .join(', ');
+        }
+        return '';
+    }
+
+    function dateLabel(value) {
+        if (!value) return 'Pending';
+        const parsed = new Date(String(value).replace(' ', 'T'));
+        if (Number.isNaN(parsed.getTime())) return String(value);
+        return parsed.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+    }
+
+    function normalizeShipment(record) {
+        const financials = record.financials || {};
+        const events = Array.isArray(record.tracking_events)
+            ? record.tracking_events
+            : Array.isArray(record.trackingEvents)
+                ? record.trackingEvents
+                : Array.isArray(record.events)
+                    ? record.events
+                    : [];
+        const exceptions = Array.isArray(record.exceptions) ? record.exceptions : [];
+        const weight = record.weight_kg ? `${Number(record.weight_kg).toLocaleString('id-ID')} kg` : '';
+        const volume = record.volume_cbm ? `${Number(record.volume_cbm).toLocaleString('id-ID')} m³` : '';
+
+        return {
+            ...record,
+            id: record.id || record.dbId || record.shipment_number,
+            dbId: record.dbId || record.id,
+            shipment_number: record.shipment_number || record.shipmentNumber || record.id,
+            customer: record.customer_name || record.customer || record.customer_email || 'Customer',
+            customer_email: record.customer_email || record.customerEmail || '',
+            commodity: record.cargo_type || record.commodity || 'General cargo',
+            quantity: record.quantity || [weight, volume].filter(Boolean).join(' · ') || 'Quantity pending',
+            origin: routeName(record.origin) || record.origin_name || record.origin_port || 'Origin pending',
+            destination: routeName(record.destination) || record.destination_name || record.destination_port || 'Destination pending',
+            carrier: record.carrier_name || record.carrier || 'Carrier pending',
+            status: record.status || 'CREATED',
+            eta: dateLabel(record.estimated_arrival || record.estimatedArrival || record.eta || record.expected_arrival),
+            delay_hours: Number(record.delay_hours ?? record.delayHours ?? 0),
+            is_delayed: Boolean(record.is_delayed || record.isDelayed),
+            currency: financials.currency || record.currency || 'USD',
+            amount: Number(financials.totalUsd ?? record.amount ?? 0),
+            payment_status: financials.paymentStatus === 'PAID' || record.payment_status === 'PAID' ? 'PAID' : 'UNPAID',
+            events: events.map((event) => ({
+                ...event,
+                status: event.status || 'CREATED',
+                location: routeName(event.location) || 'Location unavailable',
+                description: event.description || event.desc || event.comment || '',
+                time: event.time || event.timestamp || event.created_at || 'Time unavailable',
+            })),
+            exceptions: exceptions.map((exception) => ({
+                ...exception,
+                id: exception.id || `EX-${String(Date.now()).slice(-5)}`,
+                type: exception.type || 'OPERATIONAL_ISSUE',
+                severity: exception.severity || 'MEDIUM',
+                status: exception.status || 'OPEN',
+                description: exception.description || exception.desc || '',
+                created: exception.created || exception.detected_at || exception.created_at || 'Time unavailable',
+            })),
+        };
+    }
+
+    async function apiRequest(path, options = {}) {
+        const headers = { Accept: 'application/json' };
+        if (idToken) headers.Authorization = `Bearer ${idToken}`;
+        if (options.body) headers['Content-Type'] = 'application/json';
+        const response = await fetch(path, { ...options, headers: { ...headers, ...(options.headers || {}) } });
+        let payload;
+        try {
+            payload = await response.json();
+        } catch (error) {
+            throw new Error(`The API returned an unreadable response (HTTP ${response.status}).`);
+        }
+        if (!response.ok) throw new Error(payload.message || `The API request failed (HTTP ${response.status}).`);
+        return payload;
+    }
+
+    async function loadLiveShipments() {
+        const result = await apiRequest('/api/shipments');
+        if (!Array.isArray(result.shipments)) throw new Error('The API response did not contain a shipment list.');
+        state.shipments = result.shipments.map(normalizeShipment);
+        state.audit = [];
+    }
+
+    async function saveLiveShipment(shipment) {
+        const id = shipment.dbId || shipment.id;
+        const payload = {
+            ...shipment,
+            tracking_events: shipment.events,
+            exceptions: shipment.exceptions,
+            estimated_arrival: shipment.estimated_arrival || shipment.eta,
+            is_delayed: Boolean(shipment.is_delayed || shipment.delay_hours > 0),
+        };
+        await apiRequest(`/api/shipments/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ shipment: payload }),
+        });
+    }
+
+    function firebaseAuthError(message) {
+        const errors = {
+            EMAIL_NOT_FOUND: 'Email belum terdaftar.',
+            INVALID_PASSWORD: 'Password tidak sesuai.',
+            INVALID_LOGIN_CREDENTIALS: 'Email atau password tidak sesuai.',
+            USER_DISABLED: 'Akun ini dinonaktifkan.',
+            OPERATION_NOT_ALLOWED: 'Firebase Email/Password sign-in belum diaktifkan.',
+            TOO_MANY_ATTEMPTS_TRY_LATER: 'Terlalu banyak percobaan. Coba lagi beberapa saat.',
+        };
+        return errors[message] || 'Firebase sign-in gagal. Periksa konfigurasi dan akun Anda.';
+    }
+
+    async function signInToFirebase(email, password) {
+        if (!firebaseApiKey) throw new Error('FIREBASE_WEB_API_KEY belum dikonfigurasi di Railway.');
+        const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(firebaseApiKey)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password, returnSecureToken: true }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(firebaseAuthError(result.error?.message));
+        idToken = result.idToken;
+
+        const profileResponse = await apiRequest('/api/me');
+        const profile = profileResponse.profile;
+        if (!profile || !ROLES[profile.role]) {
+            idToken = null;
+            throw new Error('Akun belum memiliki role CargoTrace yang valid. Hubungi administrator.');
+        }
+
+        activeRole = profile.role;
+        activeUser = {
+            name: profile.name || profile.email || ROLES[activeRole].name,
+            email: profile.email || email,
+            initials: (profile.name || profile.email || 'CT').split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase(),
+        };
+        dataMode = 'live';
+        await loadLiveShipments();
+        selectedShipmentId = visibleShipments()[0]?.id || '';
+        activeView = 'overview';
+        render();
+    }
+
     function visibleShipments() {
-        if (activeRole === 'customer') {
+        if (dataMode === 'demo' && activeRole === 'customer') {
             return state.shipments.filter((shipment) => shipment.customer_email === 'nadia@agromakmur.example');
         }
         return state.shipments;
@@ -218,10 +370,23 @@
     }
 
     function demoBanner() {
-        return '<div class="demo-banner"><strong>Interactive demo mode.</strong> Sample shipments and actions are stored only in this browser; no real cargo, payment, or Firebase account is changed.</div>';
+        return dataMode === 'live'
+            ? '<div class="demo-banner"><strong>Live Firestore data.</strong> Shipment reads and updates are handled by the authenticated Laravel API.</div>'
+            : '<div class="demo-banner"><strong>Interactive demo mode.</strong> Sample shipments and actions are stored only in this browser; no real cargo, payment, or Firebase account is changed.</div>';
     }
 
     function roleSelectPage() {
+        const firebaseForm = firebaseApiKey
+            ? `
+                <form class="live-login-form" data-form="firebase-login">
+                    <label class="form-label">Firebase email<input class="text-field" name="email" type="email" autocomplete="username" required placeholder="you@company.com"></label>
+                    <label class="form-label">Password<input class="text-field" name="password" type="password" autocomplete="current-password" required placeholder="Your Firebase password"></label>
+                    <button class="button primary live-login-button" type="submit">Sign in to live workspace</button>
+                    <a class="register-link" href="https://zaleee07.github.io/project-uas/" target="_blank" rel="noopener noreferrer">Need an account? Register in the existing CargoTrace portal</a>
+                </form>`
+            : `
+                <div class="demo-disclaimer"><strong>Live database sign-in is not configured yet.</strong> Set FIREBASE_WEB_API_KEY in Railway Variables. The server also needs its Firebase service-account variable to access Firestore.</div>`;
+
         return `
             <main class="login-page">
                 <section class="login-story">
@@ -238,34 +403,40 @@
                 </section>
                 <section class="login-panel">
                     <div class="login-content">
-                        <div class="login-label">Choose a demo workspace</div>
-                        <h2>Welcome to CargoTrace</h2>
-                        <p>Open the same business workflow from the perspective of a customer, logistics operator, or administrator.</p>
+                        <div class="login-label">CargoTrace workspace</div>
+                        <h2>Sign in to operations</h2>
+                        <p>Use your Firebase account for live Firestore records, or open a clearly labelled local demo.</p>
+                        ${firebaseForm}
+                        <div class="login-divider"><span>or explore the demo</span></div>
                         <div class="role-options">
                             <button class="role-option" type="button" data-action="choose-role" data-role="customer">
                                 <span class="role-icon">C</span>
-                                <span><strong>Customer / Consignee</strong><small>Track assigned cargo, review ETA, and simulate freight payment.</small></span>
+                                <span><strong>Demo · Customer / Consignee</strong><small>Track sample cargo, review ETA, and simulate freight payment.</small></span>
                                 <span class="role-arrow" aria-hidden="true">›</span>
                             </button>
                             <button class="role-option" type="button" data-action="choose-role" data-role="operator">
                                 <span class="role-icon">O</span>
-                                <span><strong>Logistics Operator</strong><small>Create consignments, progress status, and manage exceptions.</small></span>
+                                <span><strong>Demo · Logistics Operator</strong><small>Create sample consignments, progress status, and manage exceptions.</small></span>
                                 <span class="role-arrow" aria-hidden="true">›</span>
                             </button>
                             <button class="role-option" type="button" data-action="choose-role" data-role="admin">
                                 <span class="role-icon">A</span>
-                                <span><strong>Administrator</strong><small>Review the full directory, operational metrics, and audit trail.</small></span>
+                                <span><strong>Demo · Administrator</strong><small>Review the sample directory, metrics, and audit trail.</small></span>
                                 <span class="role-arrow" aria-hidden="true">›</span>
                             </button>
                         </div>
-                        <div class="demo-disclaimer"><strong>Demo only:</strong> choosing a role does not sign in to Firebase. Data is sample data saved locally in this browser.</div>
+                        <div class="demo-disclaimer"><strong>Demo only:</strong> choosing a demo role does not sign in to Firebase. Sample data is saved locally in this browser.</div>
                     </div>
                 </section>
             </main>`;
     }
 
     function appShell(content) {
-        const role = ROLES[activeRole];
+        const role = {
+            ...ROLES[activeRole],
+            name: activeUser?.name || ROLES[activeRole].name,
+            initials: activeUser?.initials || ROLES[activeRole].initials,
+        };
         const nav = NAVIGATION.filter((item) => item.roles.includes(activeRole)).map((item) => `
             <button class="nav-item" type="button" data-action="navigate" data-view="${item.id}" aria-current="${activeView === item.id ? 'page' : 'false'}">
                 <span class="nav-glyph" aria-hidden="true">${item.glyph}</span>${item.label}
@@ -281,9 +452,9 @@
                     <div class="workspace-label">Business workflow</div>
                     <nav class="nav-list" aria-label="Main navigation">${nav}</nav>
                     <div class="sidebar-spacer"></div>
-                    <div class="demo-state"><strong>Interactive demo</strong>Example data is stored in this browser only.</div>
-                    <button class="sidebar-action" type="button" data-action="reset-demo">↻ Reset demo data</button>
-                    <button class="sidebar-action" style="margin-top:7px" type="button" data-action="logout">⇥ Switch demo role</button>
+                    <div class="demo-state"><strong>${dataMode === 'live' ? 'Firestore connected' : 'Interactive demo'}</strong>${dataMode === 'live' ? 'Live records are scoped to your Firebase account.' : 'Example data is stored in this browser only.'}</div>
+                    ${dataMode === 'demo' ? '<button class="sidebar-action" type="button" data-action="reset-demo">↻ Reset demo data</button>' : ''}
+                    <button class="sidebar-action" style="margin-top:7px" type="button" data-action="logout">${dataMode === 'live' ? '⇥ Sign out' : '⇥ Switch demo role'}</button>
                 </aside>
                 <div class="main-column">
                     <header class="topbar">
@@ -322,7 +493,8 @@
         const records = state.audit.slice(0, 5);
         const content = records.map((entry) => `
             <div class="activity-item"><span class="activity-dot">•</span><div class="activity-copy"><strong>${escapeHtml(entry.action)}</strong> · ${escapeHtml(entry.target)}<small>${escapeHtml(entry.actor)} · ${escapeHtml(entry.time)}</small></div></div>`).join('');
-        return `<section class="panel"><div class="panel-head"><div><h2>Recent activity</h2><p>Latest actions in this demo workspace</p></div></div><div class="panel-body activity-list">${content || '<div class="empty-state">No recent activity.</div>'}</div></section>`;
+        const note = dataMode === 'live' ? 'The API does not expose a server audit feed yet.' : 'Latest actions in this demo workspace';
+        return `<section class="panel"><div class="panel-head"><div><h2>Recent activity</h2><p>${note}</p></div></div><div class="panel-body activity-list">${content || '<div class="empty-state">No recent activity.</div>'}</div></section>`;
     }
 
     function overviewPage() {
@@ -440,10 +612,13 @@
                 : '';
             return `<article class="invoice-card"><div><strong>Freight settlement · ${escapeHtml(shipment.shipment_number)}</strong><small>${escapeHtml(shipment.customer)} · ${escapeHtml(shipment.currency)} · ${escapeHtml(shipment.payment_status === 'PAID' ? 'Paid' : 'Awaiting payment')}</small></div><div class="invoice-action"><div class="invoice-amount">${escapeHtml(shipment.currency)} ${Number(shipment.amount).toLocaleString('en-AU')}</div>${action || statusBadge(shipment.payment_status)}</div></article>`;
         }).join('');
-        return `${pageHeader('Freight settlement', 'Billing & payments', 'Review freight invoices and simulate settlement for customer-owned consignments.')}<section class="panel"><div class="panel-head"><div><h2>Invoice register</h2><p>Demo payments do not process or transfer real money</p></div></div>${content || '<div class="empty-state">No invoices to show.</div>'}</section>`;
+        return `${pageHeader('Freight settlement', 'Billing & payments', 'Review freight invoices and simulate settlement for customer-owned consignments.')}<section class="panel"><div class="panel-head"><div><h2>Invoice register</h2><p>Settlement status is a simulation; no real payment is processed</p></div></div>${content || '<div class="empty-state">No invoices to show.</div>'}</section>`;
     }
 
     function auditPage() {
+        if (dataMode === 'live') {
+            return `${pageHeader('Governance', 'Audit trail', 'Server-side audit history is not available in the current API.')}${emptyPanel('Audit feed not connected', 'This page does not show browser-only actions as if they were server audit records.')}`;
+        }
         const rows = state.audit.map((entry) => `<tr><td><strong>${escapeHtml(entry.action)}</strong></td><td>${escapeHtml(entry.target)}</td><td>${escapeHtml(entry.actor)}</td><td>${escapeHtml(entry.time)}</td></tr>`).join('');
         return `${pageHeader('Governance', 'Audit trail', 'Review key actions recorded during this local demo session.')}<section class="panel"><div class="table-wrap"><table><thead><tr><th>Action</th><th>Entity</th><th>Actor</th><th>Time</th></tr></thead><tbody>${rows || '<tr><td colspan="4">No audit records.</td></tr>'}</tbody></table></div></section>`;
     }
@@ -454,7 +629,7 @@
             return `
                 <div class="modal-backdrop" data-action="close-modal">
                     <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-                        <header class="modal-head"><div><h2 id="modal-title">Create new consignment</h2><p>Add a shipment to the local demo directory. It starts at CREATED.</p></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Close">×</button></header>
+                        <header class="modal-head"><div><h2 id="modal-title">Create new consignment</h2><p>${dataMode === 'live' ? 'Save a shipment to Firestore. It starts at CREATED.' : 'Add a shipment to the local demo directory. It starts at CREATED.'}</p></div><button class="modal-close" type="button" data-action="close-modal" aria-label="Close">×</button></header>
                         <form class="modal-form" data-form="shipment">
                             <div class="form-grid">
                                 <label class="form-label wide">Customer name<input class="text-field" name="customer" required maxlength="100" placeholder="Company name"></label>
@@ -463,7 +638,7 @@
                                 <label class="form-label">Origin<input class="text-field" name="origin" required maxlength="100" placeholder="Surabaya, Indonesia"></label>
                                 <label class="form-label">Destination<input class="text-field" name="destination" required maxlength="100" placeholder="Fremantle, Australia"></label>
                                 <label class="form-label">ETA<input class="text-field" name="eta" required maxlength="40" placeholder="24 Dec 2026"></label>
-                                <label class="form-label">Freight amount (AUD)<input class="text-field" name="amount" type="number" min="1" step="1" required value="2500"></label>
+                                <label class="form-label">Freight amount (${dataMode === 'live' ? 'USD' : 'AUD'})<input class="text-field" name="amount" type="number" min="1" step="1" required value="2500"></label>
                             </div>
                             <div class="modal-actions"><button class="button" type="button" data-action="close-modal">Cancel</button><button class="button primary" type="submit">Create consignment</button></div>
                         </form>
@@ -518,6 +693,7 @@
     }
 
     function addAudit(action, target) {
+        if (dataMode === 'live') return;
         const actor = ROLES[activeRole]?.name || 'Demo user';
         state.audit.unshift({
             action,
@@ -533,9 +709,10 @@
         return STATUSES[index + 1];
     }
 
-    function updateStatus(shipment) {
+    async function updateStatus(shipment) {
         const next = nextStatus(shipment);
         if (!next) return;
+        const previous = JSON.parse(JSON.stringify(shipment));
         shipment.status = next;
         shipment.events.push({
             status: next,
@@ -543,14 +720,26 @@
             description: `Shipment milestone advanced to ${STATUS_LABELS[next]} by ${ROLES[activeRole].label}.`,
             time: new Date().toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }),
         });
+        if (dataMode === 'live') {
+            try {
+                await saveLiveShipment(shipment);
+            } catch (error) {
+                Object.assign(shipment, previous);
+                console.error('Unable to update live shipment status.', error);
+                showToast(error.message, true);
+                render();
+                return;
+            }
+        }
         addAudit('Shipment status updated', shipment.shipment_number);
-        persistState();
+        if (dataMode === 'demo') persistState();
         showToast(`${shipment.shipment_number} advanced to ${STATUS_LABELS[next]}.`);
         render();
     }
 
     function resetDemo() {
         if (!window.confirm('Reset all local demo data to its original sample state?')) return;
+        if (dataMode !== 'demo') return;
         state = cloneSeed();
         activeRole = null;
         activeView = 'overview';
@@ -559,13 +748,16 @@
         render();
     }
 
-    app.addEventListener('click', (event) => {
+    app.addEventListener('click', async (event) => {
         const button = event.target.closest('[data-action]');
         if (!button) return;
         const action = button.dataset.action;
 
         if (action === 'close-modal' && event.target !== button && !button.classList.contains('modal-close')) return;
         if (action === 'choose-role') {
+            dataMode = 'demo';
+            activeUser = null;
+            idToken = null;
             activeRole = button.dataset.role;
             activeView = 'overview';
             render();
@@ -578,7 +770,11 @@
             return;
         }
         if (action === 'logout') {
+            idToken = null;
+            activeUser = null;
             activeRole = null;
+            dataMode = 'demo';
+            state = loadState();
             modal = null;
             render();
             return;
@@ -613,16 +809,28 @@
         }
         if (action === 'advance-status') {
             const shipment = state.shipments.find((item) => item.id === button.dataset.id);
-            if (shipment && (activeRole === 'admin' || activeRole === 'operator')) updateStatus(shipment);
+            if (shipment && (activeRole === 'admin' || activeRole === 'operator')) await updateStatus(shipment);
             return;
         }
         if (action === 'advance-exception') {
             const shipment = state.shipments.find((item) => item.exceptions.some((exception) => exception.id === button.dataset.id));
             const exception = shipment?.exceptions.find((item) => item.id === button.dataset.id);
             if (!exception || !['admin', 'operator'].includes(activeRole)) return;
+            const previousStatus = exception.status;
             exception.status = exception.status === 'OPEN' ? 'INVESTIGATING' : 'RESOLVED';
+            if (dataMode === 'live') {
+                try {
+                    await saveLiveShipment(shipment);
+                } catch (error) {
+                    exception.status = previousStatus;
+                    console.error('Unable to update live shipment exception.', error);
+                    showToast(error.message, true);
+                    render();
+                    return;
+                }
+            }
             addAudit(`Exception marked ${exception.status.toLowerCase()}`, exception.id);
-            persistState();
+            if (dataMode === 'demo') persistState();
             showToast(`${exception.id} marked ${exception.status.toLowerCase()}.`);
             render();
             return;
@@ -630,20 +838,61 @@
         if (action === 'pay') {
             const shipment = visibleShipments().find((item) => item.id === button.dataset.id);
             if (!shipment || activeRole !== 'customer') return;
-            if (!window.confirm(`Simulate payment of ${shipment.currency} ${Number(shipment.amount).toLocaleString('en-AU')} for ${shipment.shipment_number}? No real payment will be processed.`)) return;
+            if (!window.confirm(`Mark ${shipment.shipment_number} as paid (${shipment.currency} ${Number(shipment.amount).toLocaleString('en-AU')})? This records a settlement status only; no payment is processed.`)) return;
+            const previousStatus = shipment.payment_status;
             shipment.payment_status = 'PAID';
+            if (dataMode === 'live') {
+                try {
+                    await apiRequest(`/api/shipments/${encodeURIComponent(shipment.dbId || shipment.id)}/payment`, {
+                        method: 'PATCH',
+                        body: JSON.stringify({
+                            financials: {
+                                paymentStatus: 'PAID',
+                                paidAt: new Date().toISOString(),
+                                paymentMethod: 'SIMULATED',
+                            },
+                        }),
+                    });
+                } catch (error) {
+                    shipment.payment_status = previousStatus;
+                    console.error('Unable to update live payment status.', error);
+                    showToast(error.message, true);
+                    render();
+                    return;
+                }
+            } else {
+                persistState();
+            }
             addAudit('Freight payment simulated', shipment.shipment_number);
-            persistState();
-            showToast('Demo payment recorded. No real money was charged.');
+            showToast(dataMode === 'live' ? 'Settlement status updated in Firestore. No money was charged.' : 'Demo payment recorded. No real money was charged.');
             render();
         }
     });
 
-    app.addEventListener('submit', (event) => {
+    app.addEventListener('submit', async (event) => {
         const form = event.target.closest('form[data-form]');
         if (!form) return;
         event.preventDefault();
         const formData = new FormData(form);
+
+        if (form.dataset.form === 'firebase-login') {
+            const submitButton = form.querySelector('button[type="submit"]');
+            submitButton.disabled = true;
+            try {
+                await signInToFirebase(String(formData.get('email') || '').trim(), String(formData.get('password') || ''));
+            } catch (error) {
+                idToken = null;
+                activeUser = null;
+                activeRole = null;
+                dataMode = 'demo';
+                console.error('Firebase sign-in failed.', error);
+                showToast(error.message, true);
+                render();
+            } finally {
+                if (submitButton.isConnected) submitButton.disabled = false;
+            }
+            return;
+        }
 
         if (form.dataset.form === 'filters') {
             searchQuery = String(formData.get('query') || '');
@@ -653,7 +902,7 @@
         }
 
         if (form.dataset.form === 'shipment') {
-            if (!['admin', 'operator'].includes(activeRole)) return showToast('Only the operator and administrator demo roles can create shipments.', true);
+            if (!['admin', 'operator'].includes(activeRole)) return showToast('Only operator and administrator accounts can create shipments.', true);
             const customer = String(formData.get('customer') || '').trim();
             const customerEmail = String(formData.get('customer_email') || '').trim().toLowerCase();
             const commodity = String(formData.get('commodity') || '').trim();
@@ -664,7 +913,9 @@
             if (!customer || !customerEmail || !commodity || !origin || !destination || !eta || !Number.isFinite(amount) || amount <= 0) {
                 return showToast('Complete all shipment fields with a valid amount.', true);
             }
-            const id = `CT-2026-${String(45 + state.shipments.length).padStart(3, '0')}`;
+            const id = dataMode === 'live'
+                ? `CT-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`
+                : `CT-2026-${String(45 + state.shipments.length).padStart(3, '0')}`;
             const shipment = {
                 id,
                 shipment_number: id,
@@ -685,13 +936,38 @@
                 events: [{ status: 'CREATED', location: origin, description: 'Consignment created in the local demo workspace.', time: new Date().toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) }],
                 exceptions: [],
             };
+            if (dataMode === 'live') {
+                try {
+                    const created = await apiRequest('/api/shipments', {
+                        method: 'POST',
+                        body: JSON.stringify({
+                            customer_email: customerEmail,
+                            shipment_number: id,
+                            status: 'CREATED',
+                            customer_name: customer,
+                            cargo_type: commodity,
+                            origin,
+                            destination,
+                            estimated_arrival: eta,
+                            financials: { currency: 'USD', totalUsd: amount, paymentStatus: 'UNPAID' },
+                            tracking_events: shipment.events,
+                            exceptions: [],
+                        }),
+                    });
+                    Object.assign(shipment, normalizeShipment(created.shipment));
+                } catch (error) {
+                    console.error('Unable to create live shipment.', error);
+                    showToast(error.message, true);
+                    return;
+                }
+            }
             state.shipments.unshift(shipment);
-            selectedShipmentId = id;
+            selectedShipmentId = shipment.id;
             addAudit('Shipment created', id);
             modal = null;
             activeView = 'shipments';
-            persistState();
-            showToast(`${id} created in the local demo.`);
+            if (dataMode === 'demo') persistState();
+            showToast(dataMode === 'live' ? `${shipment.shipment_number} saved to Firestore.` : `${id} created in the local demo.`);
             render();
             return;
         }
@@ -709,10 +985,20 @@
                 created: new Date().toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }),
             };
             shipment.exceptions.unshift(exception);
+            if (dataMode === 'live') {
+                try {
+                    await saveLiveShipment(shipment);
+                } catch (error) {
+                    shipment.exceptions.shift();
+                    console.error('Unable to create live shipment exception.', error);
+                    showToast(error.message, true);
+                    return;
+                }
+            }
             addAudit('Exception reported', exception.id);
             modal = null;
             activeView = 'exceptions';
-            persistState();
+            if (dataMode === 'demo') persistState();
             showToast(`${exception.id} added to the exception center.`);
             render();
         }
