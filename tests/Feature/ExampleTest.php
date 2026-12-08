@@ -7,13 +7,13 @@ use Tests\TestCase;
 
 class ExampleTest extends TestCase
 {
-    /**
-     * A basic test example.
-     */
-    public function test_the_application_returns_a_successful_response(): void
+    public function test_root_status_endpoint_works_without_an_app_key(): void
     {
-        $response = $this->get('/');
+        $this->app['config']->set('app.key', '');
 
-        $response->assertStatus(200);
+        $this->getJson('/')
+            ->assertOk()
+            ->assertJsonPath('status', 'ok')
+            ->assertJsonPath('health', '/api/health');
     }
 }
